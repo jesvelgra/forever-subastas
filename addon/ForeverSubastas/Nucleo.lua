@@ -1010,51 +1010,79 @@ local function CrearListaCompra(r, veces)
 end
 FS.CrearListaCompra = CrearListaCompra
 
-local function CajaDeTexto(popup)
-    return popup and (popup.editBox or popup.EditBox or (popup.GetEditBox and popup:GetEditBox()))
+local sugerencia = { n = 5, texto = "" }
+
+-- Ventana propia para preguntar cuántas veces fabricar. No se usan las ventanas emergentes de Blizzard
+-- (StaticPopup): abrirlas desde un addon las "contamina", y después el juego bloquea acciones protegidas
+-- que usan esas mismas ventanas (borrar un objeto, aceptar un grupo...) echándole la culpa al addon.
+local dialogoVeces
+local function DialogoVeces()
+    if dialogoVeces then return dialogoVeces end
+    local ok, d = pcall(CreateFrame, "Frame", "ForeverSubastasDialogo", UIParent, "BackdropTemplate")
+    if not ok or not d then d = CreateFrame("Frame", "ForeverSubastasDialogo", UIParent) end
+    d:SetSize(380, 150)
+    d:SetPoint("CENTER", 0, 160)
+    d:SetFrameStrata("DIALOG")
+    d:SetToplevel(true)
+    d:EnableMouse(true)
+    if d.SetBackdrop then
+        d:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+    end
+    d.texto = d:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    d.texto:SetPoint("TOP", 0, -20)
+    d.texto:SetWidth(340)
+    d.caja = CreateFrame("EditBox", nil, d, "InputBoxTemplate")
+    d.caja:SetSize(70, 24)
+    d.caja:SetPoint("BOTTOM", 0, 46)
+    d.caja:SetAutoFocus(true)
+    d.caja:SetNumeric(true)
+    d.caja:SetMaxLetters(4)
+    d.aceptar = function()
+        local n = tonumber(d.caja:GetText() or "") or sugerencia.n or 5
+        local r = d.receta
+        d:Hide()
+        if r then CrearListaCompra(r, math.max(1, math.floor(n))) end
+    end
+    d.caja:SetScript("OnEnterPressed", d.aceptar)
+    d.caja:SetScript("OnEscapePressed", function() d:Hide() end)
+    local si = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+    si:SetSize(130, 22)
+    si:SetPoint("BOTTOMRIGHT", d, "BOTTOM", -6, 16)
+    si:SetText("Crear lista")
+    si:SetScript("OnClick", d.aceptar)
+    local no = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+    no:SetSize(130, 22)
+    no:SetPoint("BOTTOMLEFT", d, "BOTTOM", 6, 16)
+    no:SetText("Cancelar")
+    no:SetScript("OnClick", function() d:Hide() end)
+    d:SetScript("OnShow", function()
+        d.caja:SetText(tostring(sugerencia.n))
+        d.caja:HighlightText()
+        d.caja:SetFocus()
+    end)
+    d:Hide()
+    if UISpecialFrames then table.insert(UISpecialFrames, "ForeverSubastasDialogo") end
+    dialogoVeces = d
+    return d
 end
 
-local sugerencia = { n = 5, texto = "" }
 local function PedirVecesYCrearLista(r, n, texto)
     sugerencia.n = n or 5
     sugerencia.texto = texto or ""
-    if not (StaticPopupDialogs and StaticPopup_Show) then
-        CrearListaCompra(r, sugerencia.n)
-        return
-    end
-    if not StaticPopupDialogs["FOREVERSUBASTAS_LISTA"] then
-        StaticPopupDialogs["FOREVERSUBASTAS_LISTA"] = {
-            text = "¿Cuántas veces quieres fabricar %s?\n%s\nSe descuenta lo que ya tienes.",
-            button1 = "Crear lista",
-            button2 = "Cancelar",
-            hasEditBox = true,
-            maxLetters = 4,
-            OnShow = function(self)
-                local caja = CajaDeTexto(self)
-                if caja then
-                    caja:SetText(tostring(sugerencia.n))
-                    caja:HighlightText()
-                end
-            end,
-            OnAccept = function(self, receta)
-                local caja = CajaDeTexto(self)
-                local n = tonumber(caja and caja:GetText() or "") or 5
-                CrearListaCompra(receta or self.data, math.max(1, math.floor(n)))
-            end,
-            EditBoxOnEnterPressed = function(self)
-                local popup = self:GetParent()
-                local n = tonumber(self:GetText() or "") or 5
-                CrearListaCompra(popup.data, math.max(1, math.floor(n)))
-                popup:Hide()
-            end,
-            timeout = 0,
-            whileDead = true,
-            hideOnEscape = true,
-            preferredIndex = 3,
-        }
-    end
-    local texto2 = sugerencia.texto ~= "" and ("Sugerencia: " .. sugerencia.n .. " (" .. sugerencia.texto .. ")") or ""
-    StaticPopup_Show("FOREVERSUBASTAS_LISTA", r[R_NOMBRE], texto2, r)
+    local d = DialogoVeces()
+    d.receta = r
+    local texto2 = sugerencia.texto ~= "" and ("\nSugerencia: " .. sugerencia.n .. " (" .. sugerencia.texto .. ")") or ""
+    d.texto:SetText("¿Cuántas veces quieres fabricar " .. AMARILLO .. (r[R_NOMBRE] or "?") .. FIN .. "?" ..
+        texto2 .. "\nSe descuenta lo que ya tienes.")
+    local alto = d.texto.GetStringHeight and d.texto:GetStringHeight() or 40
+    d:SetHeight(math.max(150, (alto or 40) + 110))
+    d:Hide()
+    d:Show()
 end
 
 ---------------------------------------------------------------------------
@@ -2664,7 +2692,7 @@ for _, ev in ipairs({ "PLAYER_LOGIN", "PLAYER_LOGOUT", "PLAYER_MONEY", "SKILL_LI
     "TRADE_SKILL_LIST_UPDATE", "ADDON_LOADED", "MAIL_INBOX_UPDATE", "AUCTION_HOUSE_SHOW", "BAG_UPDATE_DELAYED",
     "COMMODITY_PRICE_UPDATED", "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED", "TRAINER_SHOW",
     "TRAINER_UPDATE", "REPLICATE_ITEM_LIST_UPDATE", "COMMODITY_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_UPDATED",
-    "MERCHANT_SHOW", "GET_ITEM_INFO_RECEIVED" }) do
+    "MERCHANT_SHOW", "GET_ITEM_INFO_RECEIVED", "ADDON_ACTION_FORBIDDEN", "ADDON_ACTION_BLOCKED" }) do
     local ok = pcall(eventos.RegisterEvent, eventos, ev)
     if ok and ev == "COMMODITY_PURCHASE_SUCCEEDED" then eventoCompraOk = true end
 end
@@ -2676,6 +2704,18 @@ end
 eventos:SetScript("OnEvent", function(_, evento, arg1, arg2, arg3)
     if evento == "UNIT_SPELLCAST_SUCCEEDED" then
         pcall(AlLanzarHechizo, arg1, arg3)
+    elseif evento == "ADDON_ACTION_FORBIDDEN" or evento == "ADDON_ACTION_BLOCKED" then
+        -- Si el juego vuelve a bloquear algo culpando al addon, se apunta qué función fue para poder arreglarlo.
+        if arg1 == "ForeverSubastas" then
+            local _, db = Personaje()
+            db.bloqueos = db.bloqueos or {}
+            table.insert(db.bloqueos, { t = time and time() or 0, f = tostring(arg2), tipo = evento,
+                zona = GetZoneText and GetZoneText() or nil })
+            while #db.bloqueos > 20 do table.remove(db.bloqueos, 1) end
+            if evento == "ADDON_ACTION_FORBIDDEN" then
+                Imprimir("el juego ha bloqueado \"" .. tostring(arg2) .. "\". Lo he apuntado para poder arreglarlo.")
+            end
+        end
     elseif evento == "PLAYER_LOGIN" then
         D = ForeverSubastasDatos
         pcall(ActualizarProfesiones)

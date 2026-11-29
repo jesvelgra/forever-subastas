@@ -34,6 +34,18 @@ CreateFrame = function(tipo, nombre, padre, plantilla)
   local f = mock(nombre or tipo)
   if nombre then _G[nombre] = f end
   table.insert(MARCOS, f)
+  -- La ventana de "¿cuántas veces?" del addon: se contesta 3 y se acepta al abrirse
+  if nombre == "ForeverSubastasDialogo" then
+    f.Show = function(self)
+      self._shown = true
+      if self._scripts.OnShow then self._scripts.OnShow(self) end
+      POPUP = "dialogo"
+      DIALOGO_SUGERENCIA = self.caja._texto
+      DIALOGO_TEXTO = self.texto._texto
+      self.caja._texto = "3"
+      self.aceptar()
+    end
+  end
   return f
 end
 UIParent = mock("UIParent")
@@ -101,18 +113,10 @@ GetInboxInvoiceInfo = function(i)
   if i == 1 then return "seller", "Flor de paz", "Comprador", 4000, 4000, 100, 200, 0, 0, 20 end
   return "buyer", "Marregal", "Vendedor", 900, 900, 0, 0, 0, 0, 3
 end
--- Ventanas emergentes
-StaticPopupDialogs = {}
+-- Ventanas emergentes de Blizzard: el addon no debe usarlas (contaminan acciones protegidas)
 POPUP = nil
-StaticPopup_Show = function(nombre, a, b, data)
-  local d = StaticPopupDialogs[nombre]
-  local caja = MOCK("caja")
-  local popup = { data = data, editBox = caja }
-  d.OnShow(popup)
-  caja._texto = "3"
-  d.OnAccept(popup, data)
-  POPUP = nombre
-end
+StaticPopupDialogs = {}
+StaticPopup_Show = function(nombre) error("el addon no debe usar StaticPopup_Show: " .. tostring(nombre)) end
 -- QuestieDB
 ItemDB = {
   GetAllIds = function() return { 9001, 9002 } end,
@@ -440,6 +444,11 @@ ForeverSubastas.CrearListaCompra(cint, 1)
 LISTA_CINT = LISTA_AUCTIONATOR and table.concat(LISTA_AUCTIONATOR.cadenas, " / ")
 for k = chat0 + 1, #CHAT do if CHAT[k]:find("recógelo", 1, true) then RECOGER = CHAT[k] end end
 
+-- Si el juego bloquea algo culpando al addon, se apunta la función
+ev._scripts.OnEvent(ev, "ADDON_ACTION_FORBIDDEN", "OtroAddon", "Foo")
+ev._scripts.OnEvent(ev, "ADDON_ACTION_FORBIDDEN", "ForeverSubastas", "DeleteCursorItem")
+local _, dbb = ForeverSubastas.Personaje()
+BLOQUEO = dbb.bloqueos and #dbb.bloqueos == 1 and dbb.bloqueos[1].f
 """
 
 
@@ -503,6 +512,7 @@ def main() -> int:
     assert "Instructores de tu facción | Lilyssia" not in g.INSTRUCTOR_TT, "no debe proponer el instructor que ya sabes que no la enseña"
     assert "No la enseña | Lilyssia Nightbreeze" in g.INSTRUCTOR_TT, "debería decir que el instructor visitado no la enseña"
     assert g.INSTRUCTOR_MAPA == "Kylanna Windwhisper", "Mayúsculas + clic debería marcar al instructor"
+    assert g.BLOQUEO == "DeleteCursorItem", "debería apuntar qué función bloqueó el juego"
     assert g.FILTRO_NO_DISPONIBLE == 1, "al abrir el instructor debería marcar el filtro No disponible"
     assert g.CD_FIN_OK, "no guardó el enfriamiento de la arcanita"
     assert g.CD_ORO == 1, "debería apuntar la transmutación de hierro a oro (enfriamiento conocido)"
@@ -518,7 +528,8 @@ def main() -> int:
     assert any("Si lo fabricas" in l for l in lineas), "el tooltip no muestra el beneficio de fabricar"
     assert any("Tendencia" in l for l in lineas), "el tooltip no muestra la tendencia"
     assert any("Para vender" in l for l in lineas), "el tooltip no muestra el consejo de venta"
-    assert g.POPUP == "FOREVERSUBASTAS_LISTA", "no se abrió la ventana de la lista de la compra"
+    assert g.POPUP == "dialogo", "no se abrió la ventana de la lista de la compra"
+    print("Diálogo:", g.DIALOGO_TEXTO, "· sugerencia", g.DIALOGO_SUGERENCIA)
     assert g.FILAS_SUBIR == 2, "Subir profesión debería listar las 2 recetas naranja/amarilla (la gris no)"
     assert any("Coste neto por punto" in l for l in lineas), "falta el coste por punto en el tooltip"
     assert any("Cantidad sugerida" in l for l in lineas), "falta la cantidad sugerida"
