@@ -261,7 +261,8 @@ local function Cuentas()
 end
 FS.Cuentas = Cuentas
 
-local function Anotar(tipo, item, nombre, cant, total)
+-- origen: "subasta" (compra confirmada en la subasta) o "factura" (factura del buzón).
+local function Anotar(tipo, item, nombre, cant, total, origen)
     local cu = Cuentas()
     if tipo == "compra" and item and cant and cant > 0 and total and total > 0 then
         local pv = PagaVendedor(item)
@@ -270,8 +271,12 @@ local function Anotar(tipo, item, nombre, cant, total)
             cu.chollos[item] = (cu.chollos[item] or 0) + cant
         end
     end
-    table.insert(cu.ops, { t = time and time() or 0, tipo = tipo, item = item, n = nombre or (item and NombreObjeto(item)),
-        c = cant or 1, m = total or 0, pj = ClavePersonaje() })
+    local op = { t = time and time() or 0, tipo = tipo, item = item, n = nombre or (item and NombreObjeto(item)),
+        c = cant or 1, m = total or 0, pj = ClavePersonaje(), src = origen }
+    -- Lo que falta por llegar en facturas: al comprar 600 unidades a varios vendedores llega una factura
+    -- por cada uno, y entre todas suman lo que pagaste.
+    if tipo == "compra" and origen == "subasta" then op.pend = op.m end
+    table.insert(cu.ops, op)
     while #cu.ops > MAX_OPERACIONES do table.remove(cu.ops, 1) end
     if FS.RefrescarSiCuentas then FS.RefrescarSiCuentas() end
 end
@@ -1091,12 +1096,22 @@ end
 
 -- La compra en la subasta ya se apunta al confirmarla; luego llega su factura por correo con el mismo
 -- importe: no hay que contarla dos veces.
+-- Una compra de 600 unidades a varios vendedores trae una factura por vendedor: cada factura se descuenta de
+-- lo que queda pendiente de la compra (la más antigua primero). El buzón guarda el correo 30 días.
+local function PendienteDeFacturas(op)
+    if op.pend then return op.pend end
+    return op.fac and 0 or (op.m or 0)
+end
+
 local function CompraYaAnotada(cu, item, nombre, importe, ahora)
-    for i = #cu.ops, 1, -1 do
+    local desde = #cu.ops + 1
+    while desde > 1 and ahora - (cu.ops[desde - 1].t or 0) <= 31 * 86400 do desde = desde - 1 end
+    for i = desde, #cu.ops do
         local op = cu.ops[i]
-        if ahora - (op.t or 0) > 3 * 86400 then break end
-        if op.tipo == "compra" and not op.fac and op.m == importe and (op.c or 0) > 0
-            and ((item and op.item == item) or (nombre and op.n == nombre)) then
+        if op.tipo == "compra" and op.src ~= "factura" and (op.c or 0) > 0 and (op.t or 0) <= ahora
+            and ((item and op.item == item) or (nombre and op.n == nombre))
+            and PendienteDeFacturas(op) >= importe then
+            op.pend = PendienteDeFacturas(op) - importe
             op.fac = true
             return true
         end
@@ -1120,7 +1135,30 @@ end
 -- Arregla lo apuntado antes de esta versión: compras contadas dos veces y ventas con cantidad 0.
 local function RepararCuentas()
     local cu = Cuentas()
-    if cu.reparado then return end
+    if (cu.reparado or 0) >= 2 then return end
+    if cu.reparado == 1 then
+        -- Segunda reparación: las facturas parciales (una por vendedor) que sumaban una compra ya apuntada.
+        local limpias = {}
+        for _, op in ipairs(cu.ops) do
+            local duplicada = false
+            if op.tipo == "compra" and (op.c or 0) <= 1 and op.src ~= "subasta" then
+                for _, o in ipairs(limpias) do
+                    if o.tipo == "compra" and ((o.c or 0) > 1 or o.src == "subasta") and (o.t or 0) <= (op.t or 0)
+                        and (op.t or 0) - (o.t or 0) <= 31 * 86400
+                        and ((op.item and o.item == op.item) or (op.n and o.n == op.n))
+                        and PendienteDeFacturas(o) >= (op.m or 0) then
+                        o.pend = PendienteDeFacturas(o) - (op.m or 0)
+                        o.fac, duplicada = true, true
+                        break
+                    end
+                end
+            end
+            if not duplicada then table.insert(limpias, op) end
+        end
+        cu.ops = limpias
+        cu.reparado = 2
+        return
+    end
     local limpias = {}
     for i, op in ipairs(cu.ops) do
         local duplicada = false
@@ -1141,6 +1179,7 @@ local function RepararCuentas()
     end
     cu.ops = limpias
     cu.reparado = 1
+    RepararCuentas()
 end
 FS.RepararCuentas = RepararCuentas
 
@@ -1166,7 +1205,7 @@ local function LeerFacturas()
                     local op = cu.ops[#cu.ops]
                     if op then op.bruto = puja end
                 elseif not CompraYaAnotada(cu, item, nombre, puja or 0, ahora) then
-                    Anotar("compra", item, nombre, cant or 1, puja or 0)
+                    Anotar("compra", item, nombre, cant or 1, puja or 0, "factura")
                 end
             end
         end
@@ -1187,7 +1226,7 @@ local function EngancharSubasta()
         hooksecurefunc(AH, "ConfirmCommoditiesPurchase", function(itemID, cantidad)
             compraPendiente = { item = itemID, cant = cantidad, total = ultimoTotalCompra }
             if not eventoCompraOk then
-                Anotar("compra", itemID, nil, cantidad, ultimoTotalCompra or 0)
+                Anotar("compra", itemID, nil, cantidad, ultimoTotalCompra or 0, "subasta")
                 compraPendiente = nil
             end
         end)
@@ -2787,7 +2826,7 @@ eventos:SetScript("OnEvent", function(_, evento, arg1, arg2, arg3)
         if compraPendiente then compraPendiente.total = arg2 end
     elseif evento == "COMMODITY_PURCHASE_SUCCEEDED" then
         if compraPendiente then
-            Anotar("compra", compraPendiente.item, nil, compraPendiente.cant, compraPendiente.total or 0)
+            Anotar("compra", compraPendiente.item, nil, compraPendiente.cant, compraPendiente.total or 0, "subasta")
             compraPendiente = nil
         end
     elseif evento == "COMMODITY_PURCHASE_FAILED" then

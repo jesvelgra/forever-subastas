@@ -286,6 +286,35 @@ ForeverSubastas.RepararCuentas()
 REPARADAS = n1 - #cu.ops
 VENTA_REPARADA = cu.ops[#cu.ops].c
 
+-- Compra de 600 a dos vendedores: llegan dos facturas que suman lo pagado y no deben contarse otra vez
+ev._scripts.OnEvent(ev, "COMMODITY_PRICE_UPDATED", 600, 297206)
+HOOKS.ConfirmCommoditiesPurchase(14047, 600)
+ev._scripts.OnEvent(ev, "COMMODITY_PURCHASE_SUCCEEDED")
+GetInboxNumItems = function() return 2 end
+GetInboxInvoiceInfo = function(i)
+  if i == 1 then return "buyer", "Paño rúnico", "Vendedor A", 158509, 158509, 0, 0, 0, 0, 0 end
+  return "buyer", "Paño rúnico", "Vendedor B", 138697, 138697, 0, 0, 0, 0, 0
+end
+GetInboxHeaderInfo = function(i) return nil, nil, "Casa de subastas", "Compra " .. i, 0, 0, 29.0 end
+local nAntes = #cu.ops
+ev._scripts.OnEvent(ev, "MAIL_INBOX_UPDATE")
+GetInboxNumItems, GetInboxInvoiceInfo = facturasAntes[1], facturasAntes[2]
+FACTURAS_PARCIALES = #cu.ops - nAntes
+
+-- Datos guardados con la versión anterior: se quitan las facturas parciales, no las compras de verdad
+local t0 = time() - 1000
+table.insert(cu.ops, { t = t0, tipo = "compra", item = 99001, n = "Tela vieja", c = 400, m = 383257 })
+table.insert(cu.ops, { t = t0 + 20, tipo = "compra", item = 99001, n = "Tela vieja", c = 1, m = 153325 })
+table.insert(cu.ops, { t = t0 + 20, tipo = "compra", item = 99001, n = "Tela vieja", c = 1, m = 38332 })
+table.insert(cu.ops, { t = t0 + 20, tipo = "compra", item = 99001, n = "Tela vieja", c = 1, m = 191600 })
+table.insert(cu.ops, { t = t0 + 30, tipo = "compra", n = "Patrón: bolsa vieja", c = 1, m = 50000 })
+cu.reparado = 1
+local n2 = #cu.ops
+ForeverSubastas.RepararCuentas()
+REPARADAS_V2 = n2 - #cu.ops
+QUEDA_PATRON = false
+for _, op in ipairs(cu.ops) do if op.n == "Patrón: bolsa vieja" then QUEDA_PATRON = true end end
+
 v.pestanas.subir._scripts.OnClick(v.pestanas.subir)
 v.botonSubirProf._scripts.OnClick(v.botonSubirProf)
 -- Escaneo completo de Auctionator: precios en vivo y chollos (Flor de paz a 5c, el vendedor paga 10c)
@@ -479,6 +508,9 @@ def main() -> int:
     assert g.COMPRAS_PANO == 1, "la compra no debe contarse dos veces (confirmación + factura)"
     assert g.VENTA_VENDAS == 10, "la cantidad vendida debe salir del precio publicado"
     assert g.REPARADAS == 1 and g.VENTA_REPARADA == 10, "no arregló los datos antiguos"
+    print("Facturas parciales añadidas:", g.FACTURAS_PARCIALES, "· reparadas v2:", g.REPARADAS_V2, "· patrón conservado:", g.QUEDA_PATRON)
+    assert g.FACTURAS_PARCIALES == 0, "las facturas de una compra a varios vendedores no deben sumarse otra vez"
+    assert g.REPARADAS_V2 == 3 and g.QUEDA_PATRON, "debe quitar las 3 facturas parciales y dejar la compra del patrón"
     print("Chollos:", g.FILAS_CHOLLOS, "filas ·", g.CHOLLOS_1, "·", g.INFO_CHOLLOS)
     print("Lista de chollos:", g.LISTA_CHOLLOS, "· pendientes de vender:", g.PENDIENTES_2447,
           "· vendidos mezclados/solos:", g.VENDIDOS_MEZCLA, g.VENDIDOS_SOLO)
