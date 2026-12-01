@@ -203,3 +203,50 @@ class PruebaCompleta(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PruebasRespuestasCortadas(unittest.TestCase):
+    """El 30/11 la descarga semanal cayó porque el cuerpo de un error llegó cortado (IncompleteRead)."""
+
+    def test_error_con_cuerpo_cortado_da_error_api_y_no_rompe(self):
+        import http.client
+        import urllib.error
+
+        class CuerpoCortado:
+            def read(self, *a):
+                raise http.client.IncompleteRead(b"")
+
+            def close(self):
+                pass
+
+        def abrir(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, CuerpoCortado())
+
+        with mock.patch("urllib.request.urlopen", side_effect=abrir), mock.patch("time.sleep"):
+            with self.assertRaises(r.ErrorApi) as ctx:
+                r._peticion("https://ejemplo/x", intentos=2)
+        self.assertEqual(ctx.exception.estado, 404)
+
+    def test_respuesta_cortada_se_reintenta(self):
+        import http.client
+        llamadas = {"n": 0}
+
+        class Resp:
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                llamadas["n"] += 1
+                if llamadas["n"] == 1:
+                    raise http.client.IncompleteRead(b"")
+                return b'{"ok": 1}'
+
+        with mock.patch("urllib.request.urlopen", return_value=Resp()), mock.patch("time.sleep"):
+            datos, _ = r._peticion("https://ejemplo/x", intentos=3)
+        self.assertEqual(datos, {"ok": 1})
+        self.assertEqual(llamadas["n"], 2)

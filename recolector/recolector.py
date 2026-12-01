@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import csv
 import gzip
+import http.client
 import io
 import json
 import os
@@ -112,13 +113,18 @@ def _peticion(url: str, *, cabeceras: dict | None = None, datos: bytes | None = 
                     continue
                 raise ErrorApi(0, url, f"respuesta dañada: {e}") from None
         except urllib.error.HTTPError as e:
-            texto = e.read().decode("utf-8", "replace") if e.fp else ""
+            # El cuerpo del error también puede llegar cortado: no debe tumbar la descarga.
+            try:
+                texto = e.read().decode("utf-8", "replace") if e.fp else ""
+            except (http.client.HTTPException, OSError):
+                texto = ""
             if e.code in (429, 500, 502, 503, 504) and intento < intentos:
                 time.sleep(espera)
                 espera *= 2
                 continue
             raise ErrorApi(e.code, url, texto) from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as e:
+            # HTTPException incluye IncompleteRead: conexión cortada a mitad de la respuesta.
             if intento < intentos:
                 time.sleep(espera)
                 espera *= 2
