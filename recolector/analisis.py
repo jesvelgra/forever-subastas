@@ -4,8 +4,10 @@ Lee los resúmenes horarios de datos/AAAA/MM/DD/*_casa<N>_{c,i}.csv.gz y las
 recetas de datos/estaticos/, y calcula por cada objeto:
 
 - precio actual y precio de compra típico de las últimas 24 h;
-- a qué precio se vende de verdad y cuántas unidades al día (últimos 7 días);
-- a qué hora y qué día de la semana suele estar más barato y más caro;
+- a qué precio se vende de verdad (últimas 48 h si hay ventas de sobra; si no, 7 días)
+  y cuántas unidades al día (últimos 7 días);
+- a qué hora y qué día de la semana suele estar más barato y más caro (el día, solo con
+  días completos y al menos 3 semanas);
 
 y por cada receta: coste de materiales, venta neta, beneficio y ventas/día.
 
@@ -40,8 +42,14 @@ PROFUNDIDAD_INTERMEDIOS = 3
 DIAS_HISTORIAL = 28
 DIAS_VENTAS = 7
 MIN_DIAS_HORAS = 3      # días con datos para fiarse del patrón por horas
-MIN_DIAS_SEMANA = 14    # días con datos para fiarse del patrón por día de la semana
+MIN_DIAS_SEMANA = 21    # días completos con datos para fiarse del patrón por día de la semana
+MIN_VECES_DIA = 3       # ... y cuántas veces hay que haber visto cada día de la semana
+MIN_HORAS_DIA = 20      # horas de descargas para dar un día por completo (el día en curso nunca cuenta)
 MIN_UDS_PRECIO_REAL = 5 # ventas mínimas para usar el precio real de venta
+# Precio real de venta: si en las últimas 48 h se han vendido al menos 20, sale de esas 48 h (sigue mejor
+# las subidas y bajadas fuertes); si no, de los 7 días.
+HORAS_PRECIO_RECIENTE = 48
+MIN_UDS_PRECIO_RECIENTE = 20
 DIAS_TRAMOS = 14        # días de historial para la probabilidad de venta por precio
 MIN_UDS_CURVA_GLOBAL = 300  # unidades terminadas (vendidas o caducadas) para fiarse de la curva general
 MIN_UDS_CURVA_ITEM = 20     # ... y para usar la curva propia de un objeto
@@ -178,9 +186,12 @@ def mejor_y_peor(perfil: list[float | None]) -> tuple[int | None, int | None, fl
     return barato[1], caro[1], round((media - barato[0]) / media * 100, 1), round((caro[0] - media) / media * 100, 1)
 
 
-def perfil_semana(dias: list[tuple]) -> list[float | None]:
-    """Precio de cada día de la semana respecto a la mediana de su semana (lunes=0)."""
-    medianas = [(d, m) for d, m, *_ in dias if m]
+def perfil_semana(dias: list[tuple], completos: set | None = None) -> list[float | None]:
+    """Precio de cada día de la semana respecto a la mediana de su semana (lunes=0).
+
+    Solo cuenta los días de `completos` (si se da): un día a medias, y sobre todo el día en curso,
+    no tiene todas sus horas y, si el precio está cayendo, hace que ese día parezca el más barato."""
+    medianas = [(d, m) for d, m, *_ in dias if m and (completos is None or d in completos)]
     if len(medianas) < MIN_DIAS_SEMANA:
         return [None] * 7
     suma = [0.0] * 7
@@ -190,7 +201,7 @@ def perfil_semana(dias: list[tuple]) -> list[float | None]:
         ref = statistics.median(ventana)
         suma[d.weekday()] += m / ref
         cuenta[d.weekday()] += 1
-    return [(s / c) if c >= 2 else None for s, c in zip(suma, cuenta)]
+    return [(s / c) if c >= MIN_VECES_DIA else None for s, c in zip(suma, cuenta)]
 
 
 def tendencia_24h(serie: list[tuple[datetime, int]]) -> float | None:
@@ -309,10 +320,20 @@ def analizar(dir_datos: Path, casa: int, ahora: datetime | None = None, semilla:
     # Chollos: en cuántas descargas de los últimos 7 días el mínimo estuvo por debajo de lo que paga el vendedor.
     chollo_veces: dict[int, int] = defaultdict(int)
     descargas_7d: dict[str, int] = defaultdict(int)
+    # Ventas (unidades y valor) de las últimas HORAS_PRECIO_RECIENTE horas, para el precio real de venta.
+    ventas_recientes: dict[int, list[int]] = defaultdict(lambda: [0, 0])
     for ts, tipo, ruta in ficheros:
         filas = leer_csv(ruta)
         acc.añadir(ts, tipo, filas)
         ultimo[tipo] = (ts, filas)
+        if ts > ahora - timedelta(hours=HORAS_PRECIO_RECIENTE):
+            for f in filas:
+                if f["horas"]:
+                    uds = int(f["vend_seg"]) + int(f["vend_prob"])
+                    if uds:
+                        v = ventas_recientes[int(f["item"])]
+                        v[0] += uds
+                        v[1] += int(f["valor_vend"])
         if precio_vendedor and ts >= ahora - timedelta(days=DIAS_VENTAS):
             descargas_7d[tipo] += 1
             for f in filas:
@@ -339,6 +360,13 @@ def analizar(dir_datos: Path, casa: int, ahora: datetime | None = None, semilla:
         if dia > limite:
             cobertura_7d[tipo] += h
 
+    # Días completos por tipo, para el patrón por día de la semana (el día en curso nunca lo está).
+    dia_en_curso = ahora.astimezone(ZONA).date()
+    dias_completos: dict[str, set] = defaultdict(set)
+    for (dia, tipo), h in acc.cobertura_dia.items():
+        if h >= MIN_HORAS_DIA and dia < dia_en_curso:
+            dias_completos[tipo].add(dia)
+
     items: dict[int, dict] = {}
     for tipo, (ts, filas) in ultimo.items():
         for f in filas:
@@ -355,13 +383,19 @@ def analizar(dir_datos: Path, casa: int, ahora: datetime | None = None, semilla:
         horas = cobertura_7d.get(info["tipo"], 0.0)
         info["uds7"] = uds
         info["vd"] = round(uds / horas * 24, 2) if horas >= 1 else None
-        info["pv"] = round(valor / uds) if uds >= MIN_UDS_PRECIO_REAL else None
+        uds_rec, valor_rec = ventas_recientes.get(item, (0, 0))
+        if uds_rec >= MIN_UDS_PRECIO_RECIENTE:
+            info["pv"], info["pv_horas"] = round(valor_rec / uds_rec), HORAS_PRECIO_RECIENTE
+        elif uds >= MIN_UDS_PRECIO_REAL:
+            info["pv"], info["pv_horas"] = round(valor / uds), DIAS_VENTAS * 24
+        else:
+            info["pv"], info["pv_horas"] = None, None
         info["dias_venta"] = sum(1 for d in recientes if d[2] > 0)
 
         perfil = perfil_horas(acc.ratio_hora[item], MIN_DIAS_HORAS) if item in acc.ratio_hora else [None] * 24
         bh, sh, ab, as_ = mejor_y_peor(perfil)
         info.update(bh=bh, sh=sh, ab=ab, as_=as_)
-        bd, sd, adb, ads = mejor_y_peor(perfil_semana(lista))
+        bd, sd, adb, ads = mejor_y_peor(perfil_semana(lista, dias_completos.get(info["tipo"], set())))
         info.update(bd=bd, sd=sd, adb=adb, ads=ads)
 
     for item, valores in p10_24h.items():
@@ -627,7 +661,8 @@ def escribir_lua(ruta: Path, res: dict, recetas: list[dict], estaticos: dict) ->
         "-- i[id] = {min, compra24h, precioVentaReal, ventasDia, unidadesALaVenta,",
         "--          horaBarata, horaCara, %barata, %cara, diaBarato, diaCaro, %diaBarato, %diaCaro, diasConVenta,",
         "--          tendencia24h%, tendencia7dias%, horaConMasVentas, precioRecomendado, %ventaAEsePrecio,",
-        "--          {%venta por tramo de precio}, loQuePagaElVendedor, %horasPorDebajoDelVendedor(7 días)}",
+        "--          {%venta por tramo de precio}, loQuePagaElVendedor, %horasPorDebajoDelVendedor(7 días),",
+        "--          horasDeVentasDelPrecioReal (48 o 168)}",
         "-- tramos de precio (respecto al precio habitual): " + ", ".join(f"{x:g}" for x in RATIO_TRAMO),
         "-- r = {{id, profesion, nombre, item, cantidad, coste, venta, beneficio, ventasDia, donde,",
         "--       {{reactivo, cantidad, precioUnidad, 'v'=vendedor|'s'=subasta}, ...}, faltanPrecios,",
@@ -655,7 +690,7 @@ def escribir_lua(ruta: Path, res: dict, recetas: list[dict], estaticos: dict) ->
                 d.get("bh"), d.get("sh"), d.get("ab") or None, d.get("as_") or None,
                 d.get("bd"), d.get("sd"), d.get("adb") or None, d.get("ads") or None,
                 d.get("dias_venta"), d.get("t24"), d.get("t7"), d.get("hv"), d.get("rec"), d.get("rec_prob"),
-                d.get("curva"), d.get("vend"), d.get("chollo_pct") or None]
+                d.get("curva"), d.get("vend"), d.get("chollo_pct") or None, d.get("pv_horas")]
         lineas.append(f"    [{iid}]={_lua_val(fila)},")
     lineas.append("  },")
     lineas.append("  p = {")

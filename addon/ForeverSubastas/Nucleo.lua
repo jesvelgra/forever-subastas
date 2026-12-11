@@ -17,7 +17,9 @@ local AMARILLO, GRIS, VERDE, ROJO, NARANJA, BLANCO, FIN =
 -- Posiciones dentro de D.i[id]
 local I_MIN, I_CMP, I_PV, I_VD, I_CANT, I_BH, I_SH, I_AB, I_AS, I_BD, I_SD = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
 local I_T24, I_T7, I_HV, I_REC, I_RECP, I_CURVA = 15, 16, 17, 18, 19, 20
+local I_ADB, I_ADS = 12, 13                   -- % del día más barato y del más caro
 local I_VEND, I_CHOLLO = 21, 22
+local I_PVH = 23                              -- horas de ventas del precio real (48 o 168)
 -- Posiciones dentro de cada receta de D.r
 local R_PROF, R_NOMBRE, R_ITEM, R_COSTE, R_VENTA, R_BENEF, R_VD, R_DONDE, R_REAG, R_FALTA = 2, 3, 4, 6, 7, 8, 9, 10, 11, 12
 local R_PATRON, R_NIVEL = 13, 14
@@ -840,7 +842,10 @@ local function AnadirTooltip(tt, id)
         tt:AddDoubleLine("Precio habitual (24 h)", Moneda(d[I_CMP]), 1, 1, 1, 1, 1, 1)
     end
     if d[I_PV] then
-        tt:AddDoubleLine("Se vende de verdad a", Moneda(d[I_PV]), 1, 1, 1, 1, 1, 1)
+        local de = ""
+        if d[I_PVH] == 48 then de = GRIS .. " (48 h)" .. FIN
+        elseif d[I_PVH] then de = GRIS .. " (7 días)" .. FIN end
+        tt:AddDoubleLine("Se vende de verdad a" .. de, Moneda(d[I_PV]), 1, 1, 1, 1, 1, 1)
     end
     tt:AddDoubleLine("Ventas al día", Ventas(d[I_VD]), 1, 1, 1, 1, 1, 1)
     local t7, t24 = Tendencia(d[I_T7]), Tendencia(d[I_T24])
@@ -860,7 +865,10 @@ local function AnadirTooltip(tt, id)
         tt:AddDoubleLine("Hora con más ventas", Hora(d[I_HV]), 1, 1, 1, 1, 1, 1)
     end
     if d[I_BD] and d[I_SD] then
-        tt:AddDoubleLine("Por días", "compra el " .. DIAS[d[I_BD] + 1] .. ", vende el " .. DIAS[d[I_SD] + 1], 1, 1, 1, 1, 1, 1)
+        tt:AddDoubleLine("Por días", "compra el " .. DIAS[d[I_BD] + 1]
+            .. (d[I_ADB] and string.format(" (-%.0f%%)", d[I_ADB]) or "")
+            .. ", vende el " .. DIAS[d[I_SD] + 1]
+            .. (d[I_ADS] and string.format(" (+%.0f%%)", d[I_ADS]) or ""), 1, 1, 1, 1, 1, 1)
     end
     local c = ConsejoVenta(id)
     if c then
