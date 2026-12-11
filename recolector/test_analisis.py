@@ -189,6 +189,77 @@ class PruebasTendencia(unittest.TestCase):
             self.assertGreater(res["items"][HIERBA]["t7"], 50)
 
 
+class PruebasDiaDeLaSemana(unittest.TestCase):
+    def setUp(self):
+        from datetime import date
+        self.inicio = date(2026, 11, 2)  # lunes
+        # 3 semanas completas a precio fijo y, al final, el día en curso (lunes) a medias y en plena caída.
+        self.dias = [(self.inicio + timedelta(days=k), 100, 0, 0, "c", 100) for k in range(21)]
+        self.dias.append((self.inicio + timedelta(days=21), 70, 0, 0, "c", 70))
+        self.completos = {d for d, *_ in self.dias[:21]}
+
+    def test_el_dia_en_curso_no_cuenta(self):
+        # Sin filtrar, la caída de hoy hace que el lunes parezca el día barato.
+        self.assertLess(a.perfil_semana(self.dias)[0], 0.99)
+        perfil = a.perfil_semana(self.dias, self.completos)
+        self.assertTrue(all(v is not None and abs(v - 1) < 1e-9 for v in perfil))
+        self.assertEqual(a.mejor_y_peor(perfil)[2:], (0.0, 0.0))
+
+    def test_pide_tres_semanas(self):
+        self.assertEqual(a.perfil_semana(self.dias[:20], self.completos), [None] * 7)
+
+    def test_analizar_no_cuenta_el_dia_a_medias(self):
+        # 22 días: el primero empieza a media tarde (incompleto) y hoy va por la mañana. Hoy y el primer día,
+        # mucho más baratos: si contaran, ese día de la semana saldría como el más barato.
+        with tempfile.TemporaryDirectory() as tmp:
+            dd = Path(tmp) / "datos"
+            inicio = datetime(2026, 11, 18, 15, 21, tzinfo=timezone.utc)
+            fin = datetime(2026, 12, 10, 9, 21, tzinfo=timezone.utc)
+            ts, h = inicio, 0
+            while ts <= fin:
+                local = ts.astimezone(a.ZONA).date()
+                precio = 50 if local in (inicio.date(), fin.date()) else 100
+                r.escribir_csv(dd / ts.strftime("%Y/%m/%d") / f"{ts:%Y%m%dT%H%M}_casa110_c.csv.gz", [{
+                    "ts": "", "casa": 110, "tipo": "c", "item": HIERBA, "n": 5, "cant": 50, "min": precio,
+                    "p10": precio, "p25": precio, "p50": precio, "nuevas": 1, "vend_seg": 1, "vend_prob": 0,
+                    "valor_vend": precio, "retiradas": 0, "caducadas": 0, "horas": "" if h == 0 else 1.0}])
+                ts, h = ts + timedelta(hours=1), h + 1
+            res = a.analizar(dd, 110, ahora=fin + timedelta(minutes=10))
+            self.assertEqual(res["items"][HIERBA]["adb"], 0.0)
+
+
+class PruebasPrecioReal(unittest.TestCase):
+    """Con muchas ventas, el precio real sale de las últimas 48 h; con pocas, de los 7 días."""
+
+    def test_sigue_la_caida_si_hay_ventas_de_sobra(self):
+        RAPIDO, LENTO = 12360, 7078
+        with tempfile.TemporaryDirectory() as tmp:
+            dd = Path(tmp) / "datos"
+            inicio = datetime(2026, 12, 3, 0, 21, tzinfo=timezone.utc)
+            n = 7 * 24
+            for h in range(n):
+                ts = inicio + timedelta(hours=h)
+                ultimas_48h = h >= n - 48
+                # El rápido: 2 por hora; pasa de 200 a 100 en las últimas 48 h.
+                p_r = 100 if ultimas_48h else 200
+                # El lento: 1 cada 6 horas (8 en 48 h, pocas), siempre a 300.
+                u_l = 1 if h % 6 == 0 else 0
+                base = {"ts": "", "casa": 110, "tipo": "c", "n": 5, "cant": 50, "nuevas": 0, "vend_prob": 0,
+                        "retiradas": 0, "caducadas": 0, "horas": "" if h == 0 else 1.0}
+                filas = [dict(base, item=RAPIDO, min=p_r, p10=p_r, p25=p_r, p50=p_r, vend_seg=2, valor_vend=2 * p_r),
+                         dict(base, item=LENTO, min=300, p10=300, p25=300, p50=300, vend_seg=u_l,
+                              valor_vend=300 * u_l)]
+                r.escribir_csv(dd / ts.strftime("%Y/%m/%d") / f"{ts:%Y%m%dT%H%M}_casa110_c.csv.gz", filas)
+            res = a.analizar(dd, 110, ahora=inicio + timedelta(hours=n - 1, minutes=10))
+            rapido, lento = res["items"][RAPIDO], res["items"][LENTO]
+            self.assertEqual((rapido["pv"], rapido["pv_horas"]), (100, 48))
+            self.assertEqual((lento["pv"], lento["pv_horas"]), (300, 168))
+            ruta = Path(tmp) / "Datos.lua"
+            a.escribir_lua(ruta, res, [], {})
+            linea = next(l for l in ruta.read_text("utf-8").splitlines() if l.strip().startswith(f"[{RAPIDO}]="))
+            self.assertTrue(linea.rstrip(",").endswith(",48}"), linea)
+
+
 if __name__ == "__main__":
     unittest.main()
 
